@@ -1,6 +1,6 @@
 # DeepAI models in T3 Code
 
-A short architecture note about a personal setup that made DeepAI Code-hosted models available from T3 Code, including while the DeepAI Code desktop app was closed.
+A short architecture note about a personal setup that made DeepAI Code-hosted models available from T3 Code on macOS and Linux, including while the DeepAI Code desktop app was closed.
 
 > **Unofficial and experimental.** This is a description of one local setup, not a supported integration or an endorsement by DeepAI, T3 Code, or OpenCode. The bridge implementation and credentials are intentionally **not** included in this repository. Provider APIs, account terms, and desktop-app behavior can change; check the applicable terms before attempting a similar setup.
 
@@ -8,12 +8,14 @@ A short architecture note about a personal setup that made DeepAI Code-hosted mo
 
 T3 Code can use OpenAI-compatible model endpoints. DeepAI Code's desktop app normally makes its hosted models available through a local gateway while the app is running. We added a small, separate local relay in between:
 
-1. A standalone bridge listens only on the Mac's loopback interface.
+1. A standalone bridge listens on the machine's loopback interface by default (an optional private-network mode is described below).
 2. T3 Code has a custom `deepai` provider configured to use that bridge.
 3. The bridge forwards model requests to DeepAI using the user's existing, authorized account session.
-4. A macOS LaunchAgent starts and restarts the bridge in the background.
+4. A per-user service manager starts and restarts the bridge in the background: a macOS LaunchAgent, or a Linux systemd user unit.
 
 Because the relay is separate from the desktop app process, the app does not need to remain open for requests to work. The bridge still depends on the local account session being valid and on the upstream service continuing to accept the integration.
+
+The same relay runs on both systems; only the service manager differs.
 
 ## Architecture
 
@@ -22,8 +24,8 @@ flowchart LR
     User[User in T3 Code]
     T3[T3 Code model picker and runtime]
     Config[OpenCode provider config<br/>provider: deepai]
-    Bridge[Local bridge service<br/>loopback only]
-    Launchd[macOS LaunchAgent<br/>starts and restarts bridge]
+    Bridge[Local bridge service<br/>loopback by default]
+    Service[Per-user service manager<br/>launchd or systemd --user]
     Session[Existing local DeepAI account session]
     Cloud[DeepAI hosted model service]
 
@@ -34,16 +36,75 @@ flowchart LR
     Bridge -->|model request| Cloud
     Cloud -->|model response| Bridge
     Bridge -->|response| T3
-    Launchd -. manages lifecycle .-> Bridge
+    Service -. manages lifecycle .-> Bridge
 ```
 
 ## What appears in the picker
 
 The models are registered under a custom provider ID, for example `deepai/glm-5.3-flash`. In the T3 Code picker, custom providers configured through OpenCode appear within the **OpenCode** section. That section identifies the configuration source; it is not a separate provider-company category. A custom provider can therefore be usable and searchable without receiving its own left-rail icon or section.
 
+## Running the bridge on macOS
+
+A per-user LaunchAgent under `~/Library/LaunchAgents/` runs the bridge with `KeepAlive`, so the service manager restarts it after a crash.
+
+- Load it with `launchctl bootstrap gui/$UID ~/Library/LaunchAgents/<label>.plist` (older systems accept `launchctl load`).
+- Inspect it with `launchctl print gui/$UID/<label>`.
+- After editing the plist or the bridge, boot it out and bootstrap it again, for example `launchctl bootout gui/$UID <label>` followed by the bootstrap command above.
+- Point `StandardOutPath` and `StandardErrorPath` in the plist at a log file with restrictive permissions, and read that file when requests fail.
+
+The bridge itself is a small program run by the service manager; keep it outside the repository and run it with a current Node.js runtime (this setup validated Node 26 installed with mise).
+
+## Running the bridge on Linux (systemd user service)
+
+A systemd user unit keeps the bridge running without a desktop session. With the service name `deepai-bridge`, the unit lives at `~/.config/systemd/user/deepai-bridge.service`:
+
+```ini
+[Unit]
+Description=Local DeepAI bridge
+After=default.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/env node %h/.deepai-code/bin/deepai-bridge.mjs
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target
+```
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now deepai-bridge
+systemctl --user status deepai-bridge
+journalctl --user -u deepai-bridge -f
+```
+
+On a headless machine, `loginctl enable-linger "$USER"` starts user units at boot without an active login session. If Node comes from a version manager (for example mise), the unit's `/usr/bin/env node` may not resolve that manager's shim; use the absolute interpreter path or the manager's shim path in `ExecStart` instead.
+
+## OpenCode configuration
+
+The provider block points at the bridge's loopback URL and supplies the bridge's local token. OpenCode releases differ in which key they read for the endpoint:
+
+- 1.x releases read `options.baseURL` (validated on 1.18).
+- 2.x releases read `settings.baseURL` (validated on 2.3).
+
+Keep both keys in the provider block while upgrading so either release reads its own. A model that answers in `opencode run -m deepai/<model>` but is missing from the picker usually means the release reads the other key, or that T3 Code was not restarted after the change.
+
+The provider token belongs to the local bridge, not to the DeepAI account. Keep it in a local file with restrictive permissions that is never committed, and rotate it if it may have been copied.
+
+## Optional: private-network access
+
+By default the bridge binds loopback only. If T3 Code runs on another device over a private LAN or VPN, bind each private address explicitly, one listener per interface, and require the bridge token:
+
+- bind the specific LAN or VPN addresses, never `0.0.0.0`;
+- keep the bridge token required and rotate it when a device is lost or retired;
+- confirm the listeners with `ss -ltnp` on Linux or `lsof -iTCP -sTCP:LISTEN` on macOS;
+- do not forward the port through a router or expose it to the internet.
+
 ## Security and privacy
 
-- The bridge should bind to loopback only; it is not intended to be exposed to a LAN or the public internet.
+- The bridge should bind to loopback only by default; a private-network binding is an explicit opt-in with the token required.
 - Keep local credentials and bridge authorization tokens private. Never commit them, paste them into issues, or include them in screenshots.
 - Use restrictive permissions for credential and configuration files, and rotate credentials if they may have been exposed.
 - The bridge uses the local account session. Anyone who can access that session or the local service may be able to make requests as that account.
@@ -55,35 +116,33 @@ The models are registered under a custom provider ID, for example `deepai/glm-5.
 - Closing the DeepAI Code app is different from removing it: the local account session may still be required by the bridge.
 - The model list, names, availability, and usage limits can change. Only configure models you are authorized to use.
 - A local relay adds another process to maintain and troubleshoot; it is not a hosted service.
+- On Linux the unit needs the Node.js runtime on the service's `PATH`, which version managers often do not provide by default.
 
 ## Health check and troubleshooting
 
-Verify the whole configured path, rather than only checking whether the local
-port is open:
+Verify the whole configured path, rather than only checking whether the local port is open:
 
-1. Confirm the bridge service is running and listening on its loopback address.
-2. Make an authenticated request to the bridge's status endpoint using the
-   locally stored bridge credential. A reachable port alone does not verify
-   authorization.
+1. Confirm the service is running: `launchctl print gui/$UID/<label>` on macOS, `systemctl --user status deepai-bridge` on Linux.
+2. Make an authenticated request to the bridge's status endpoint using the locally stored bridge credential. A reachable port alone does not verify authorization. The bridge log shows `account: found` when it can use the local account session.
 3. Run a minimal configured-model request, for example:
 
    ```sh
    opencode run -m deepai/glm-5.3-flash "Reply only: ok"
    ```
 
-4. If it fails, check the bridge's redacted service logs for the HTTP status or
-   timeout. Do not paste account keys, bearer tokens, cookies, or request
-   headers into tickets or issues.
+4. If it fails, check the bridge's redacted service log for the HTTP status or timeout. Do not paste account keys, bearer tokens, cookies, or request headers into tickets or issues.
 
-The local maintenance fix described here addresses a relay lifecycle bug: response
-closure after a completed request must not be handled as a client cancellation.
-The bridge now cancels upstream work only when the client disconnects before the
-response completes. After changing a locally managed bridge, syntax-check it,
-restart its service, and repeat the configured-model request above.
+| Symptom | Likely cause |
+| --- | --- |
+| Port open, requests answer 401 or 403 | The provider's bridge token differs from the one the bridge uses |
+| Model missing from the picker | Provider block not loaded, or the OpenCode release reads the other endpoint key |
+| Bridge exits at start | No usable local account session; `account: found` is absent from the log |
+| Works in `opencode run`, missing in T3 Code | T3 Code not restarted, or the model not searched under the OpenCode section |
 
-This note describes diagnosis and expected behavior only. The machine-specific
-bridge source and credentials remain intentionally out of this public repository.
+The local maintenance fix described here addresses a relay lifecycle bug: response closure after a completed request must not be handled as a client cancellation. The bridge now cancels upstream work only when the client disconnects before the response completes. After changing a locally managed bridge, syntax-check it, restart its service, and repeat the configured-model request above.
+
+This note describes diagnosis and expected behavior only. The machine-specific bridge source and credentials remain intentionally out of this public repository.
 
 ## Scope of this repository
 
-This public repository documents the architecture and lessons learned. It does **not** contain the bridge, private account data, tokens, machine identifiers, or setup scripts. That separation is intentional: the original bridge was tailored to one machine and depends on local credentials and an undocumented upstream interface.
+This public repository documents the architecture and lessons learned from running the setup on macOS and Linux. It does **not** contain the bridge, private account data, tokens, machine identifiers, or setup scripts. That separation is intentional: the original bridge was tailored to one machine and depends on local credentials and an undocumented upstream interface.
