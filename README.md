@@ -138,8 +138,15 @@ Verify the whole configured path, rather than only checking whether the local po
 | Model missing from the picker | Provider block not loaded, or the OpenCode release reads the other endpoint key |
 | Bridge exits at start | No usable local account session; `account: found` is absent from the log |
 | Works in `opencode run`, missing in T3 Code | T3 Code not restarted, or the model not searched under the OpenCode section |
+| Requests answer with the provider's "app version no longer supported" error | The desktop app updated and moved its lane/app identity ahead of the bridge; re-align the bridge's identity constants with the installed release |
+| Requests answer 401 with an auth-required error | The account session file is gone: signing out of the desktop app removes it and leaves a marker so it is not restored; sign in again, then restart the service |
 
 The local maintenance fix described here addresses a relay lifecycle bug: response closure after a completed request must not be handled as a client cancellation. The bridge now cancels upstream work only when the client disconnects before the response completes. After changing a locally managed bridge, syntax-check it, restart its service, and repeat the configured-model request above.
+
+Two further lessons from maintaining this setup (added 2026-11-17):
+
+- The upstream service rejects model requests whose app-version identity trails the installed desktop release, answering with an update prompt. When the desktop app updates, re-check the bridge's version identity against the installed release and align it (the 0.3.36 identity was refused once 0.3.40 shipped). The current release also added a relay-activity field to its check-in beacon and validates the session-affinity value before forwarding.
+- The account session is a plain file in the app's secrets directory. Signing out of the desktop app removes that file and leaves a marker so it is not restored from a previous configuration, after which the bridge answers with the provider's auth-required error until the app signs in again.
 
 This note describes diagnosis and expected behavior only. The machine-specific bridge source and credentials remain intentionally out of this public repository.
 
