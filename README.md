@@ -150,6 +150,52 @@ Two further lessons from maintaining this setup (added 2026-11-17):
 
 This note describes diagnosis and expected behavior only. The machine-specific bridge source and credentials remain intentionally out of this public repository.
 
+## Client-protocol lane bumps
+
+The relay declares the same client-protocol lane number as the desktop app. That
+number is a compatibility gate upstream, and it moves when the app moves; the
+troubleshooting table above covers the symptom, this section covers the rule.
+
+A relay pinned to an older lane receives the provider's update prompt
+(`lane_version_unsupported`). The account session, the balance and the model
+list are all still valid at that point — only the lane is refused, which is why
+the error reads like a version problem and not like an auth failure.
+
+Varying one value at a time (November 2026):
+
+| Lane sent | Result |
+| --- | --- |
+| 6, 7 (older app releases) | refused |
+| 8 (current release) | accepted |
+| 9, 99 (newer than the app) | refused |
+
+The gate is an exact match, not a minimum, so guessing forward does not work.
+The beacon fields sent alongside the lane (app version, uptime, activity flags)
+are not part of the check; the lane alone decides.
+
+### Recovering
+
+1. Update the desktop app first. Its lane is the value the relay must send; the
+   older number cannot be recovered by retrying.
+2. Read the lane from the installed application bundle instead of hardcoding it.
+   It is a plain string in the packaged resources and can be read without
+   launching the app.
+3. Cache that value against the app version and rescan when the version changes.
+   The scan takes seconds, so doing it on every start is wasteful — but doing it
+   never is how a relay ends up pinned to a stale number.
+4. Restart the service and repeat the health check above.
+
+### Why it will recur
+
+A refusal carries no number, so a relay cannot learn the required lane from the
+failure itself. One that hardcodes the lane therefore breaks on the day a new
+client ships, and the breakage surfaces in the model picker as a provider error
+rather than as a version problem.
+
+Derive the value at runtime where the app is installed. Where it is not — a
+headless machine running only the relay — set it explicitly and update it after
+each app release.
+
 ## Scope of this repository
 
 This public repository documents the architecture and lessons learned from running the setup on macOS and Linux. It does **not** contain the bridge, private account data, tokens, machine identifiers, or setup scripts. That separation is intentional: the original bridge was tailored to one machine and depends on local credentials and an undocumented upstream interface.
