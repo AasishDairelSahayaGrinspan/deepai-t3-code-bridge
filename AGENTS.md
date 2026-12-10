@@ -12,6 +12,12 @@ When asked to help someone use this setup:
 4. Never ask the user to paste credentials into chat or commit them to a repository. Use placeholders in examples and recommend local secret storage. If credentials may have been exposed, advise rotating them.
 5. Keep any local relay bound to loopback unless the user explicitly requests a reviewed, authenticated remote deployment; never expose a credential-bearing relay to the network by default.
 
+## Current status (December 2026)
+
+- Desktop release 0.3.59 moved the client-protocol lane to 9; an exact match is required, so a relay pinned to an older lane receives the provider's update prompt.
+- The account session file is sealed (AES-256-GCM under a key embedded in the client) rather than plaintext JSON. A relay that parses it as JSON logs `account: NOT FOUND` and upstream answers 401 even while the app is signed in.
+- DeepAI's Terms of Service, section 4, prohibits reverse engineering, circumventing access limits, and third-party applications interacting with the service without written consent. Do not describe this integration as supported, and do not publish key-derivation details, credential formats, or evasion recipes.
+
 ## Using an already configured provider in T3 Code
 
 If the user's OpenCode-compatible configuration already defines the `deepai` provider and points to a working local bridge or supported endpoint:

@@ -3,6 +3,8 @@
 A short architecture note about a personal setup that made DeepAI Code-hosted models available from T3 Code on macOS and Linux, including while the DeepAI Code desktop app was closed.
 
 > **Unofficial and experimental.** This is a description of one local setup, not a supported integration or an endorsement by DeepAI, T3 Code, or OpenCode. The bridge implementation and credentials are intentionally **not** included in this repository. Provider APIs, account terms, and desktop-app behavior can change; check the applicable terms before attempting a similar setup.
+>
+> **Provider terms.** DeepAI's Terms of Service, section 4, prohibits reverse engineering the service, bypassing or circumventing measures that prevent or limit access to it, and developing or using applications that interact with the service without prior written consent. The 0.3.59 client adds a notice citing that section. A relay of this kind is therefore unsupported by the provider and carries a risk of account enforcement. For intended use, use the official client or contact DeepAI for written consent (team@deepai.org). The notes below record observed behavior only.
 
 ## What we built
 
@@ -140,13 +142,14 @@ Verify the whole configured path, rather than only checking whether the local po
 | Works in `opencode run`, missing in T3 Code | T3 Code not restarted, or the model not searched under the OpenCode section |
 | Requests answer with the provider's "app version no longer supported" error | The desktop app updated and moved its lane/app identity ahead of the bridge; re-align the bridge's identity constants with the installed release |
 | Requests answer 401 with an auth-required error | The account session file is gone: signing out of the desktop app removes it and leaves a marker so it is not restored; sign in again, then restart the service |
+| Requests answer 401 while the app is visibly signed in | The account file is sealed rather than plaintext (0.3.59+); the bridge must open the sealed format, not parse it as JSON |
 
 The local maintenance fix described here addresses a relay lifecycle bug: response closure after a completed request must not be handled as a client cancellation. The bridge now cancels upstream work only when the client disconnects before the response completes. After changing a locally managed bridge, syntax-check it, restart its service, and repeat the configured-model request above.
 
 Two further lessons from maintaining this setup (added 2026-11-17):
 
-- The upstream service rejects model requests whose app-version identity trails the installed desktop release, answering with an update prompt. When the desktop app updates, re-check the bridge's version identity against the installed release and align it (the 0.3.36 identity was refused once 0.3.40 shipped). The current release also added a relay-activity field to its check-in beacon and validates the session-affinity value before forwarding.
-- The account session is a plain file in the app's secrets directory. Signing out of the desktop app removes that file and leaves a marker so it is not restored from a previous configuration, after which the bridge answers with the provider's auth-required error until the app signs in again.
+- The upstream service rejects model requests whose app-version identity trails the installed desktop release, answering with an update prompt. When the desktop app updates, re-check the bridge's version identity against the installed release and align it (the 0.3.36 identity was refused once 0.3.40 shipped, and the 0.3.52 identity once 0.3.59 shipped). The current release also added a relay-activity field to its check-in beacon and validates the session-affinity value before forwarding.
+- The account session lives in the app's secrets directory. Signing out of the desktop app removes that file and leaves a marker so it is not restored from a previous configuration, after which the bridge answers with the provider's auth-required error until the app signs in again. Since 0.3.59 the file is sealed rather than plaintext (see below).
 
 This note describes diagnosis and expected behavior only. The machine-specific bridge source and credentials remain intentionally out of this public repository.
 
@@ -166,12 +169,29 @@ Varying one value at a time (November 2026):
 | Lane sent | Result |
 | --- | --- |
 | 6, 7 (older app releases) | refused |
-| 8 (current release) | accepted |
-| 9, 99 (newer than the app) | refused |
+| 8 (release at the time) | accepted |
+| 9, 99 (newer than that app) | refused |
 
-The gate is an exact match, not a minimum, so guessing forward does not work.
-The beacon fields sent alongside the lane (app version, uptime, activity flags)
-are not part of the check; the lane alone decides.
+The gate is an exact match, not a minimum, so guessing forward does not work
+against the release you have installed. It moves with the app: once 0.3.59
+shipped, lane 8 was refused and **lane 9 accepted** (December 2026). The beacon
+fields sent alongside the lane (app version, uptime, activity flags) were not
+part of the check in the November tests; the lane alone decided then.
+
+### Credential storage changed (0.3.59, December 2026)
+
+Up to 0.3.52 the account session file was readable JSON. From 0.3.59 it is a
+sealed blob: AES-256-GCM under a key derived from a constant shipped in the
+client, with a short format tag at the start of the file. A relay that still
+parses the file as JSON finds nothing, logs `account: NOT FOUND`, and the
+upstream answers 401 ("Sign in to DeepAI") even though the app shows you signed
+in. Reading the sealed file requires implementing that format; the account
+itself did not change, so no re-login is needed once the relay can open it.
+
+Reseals happen in place, so a relay should re-read the file rather than cache
+the key for the life of the process. The public repository intentionally does
+not include the key-derivation details — it documents the failure mode, not a
+recipe.
 
 ### Recovering
 
